@@ -1,0 +1,47 @@
+Để chuyển cột Value từ bảng Excel sang dictionary (JSON object) mà giữ đúng kiểu dữ liệu (integer/float, boolean, string) và không lỗi khi có dấu ngoặc kép ", cách an toàn nhất trong Power Automate cloud là dùng hàm setProperty() để gán thuộc tính trực tiếp vào object thay vì tự nối chuỗi JSON bằng concat().
+Khi dùng setProperty(object, key, value), Power Automate tự xử lý việc escape dấu ngoặc kép " và ký tự đặc biệt bên trong giá trị chuỗi, đồng thời giữ nguyên kiểu dữ liệu của value nếu bạn truyền đúng kiểu vào.
+Bước 1: Đọc và lọc dữ liệu từ bảng Excel
+ * Đọc bảng: Dùng List rows present in a table (Excel Online - Business) trỏ tới file .xlsx trên SharePoint và chọn đúng Table.
+   * Kiểm tra: Chạy thử hoặc xem schema output thấy mảng value chứa các object dạng {"Key": "...", "Value": ...}.
+ * Lọc dòng trống: Thêm Filter array trên body('List_rows_present_in_a_table')?['value'] với điều kiện:
+   @and(not(empty(item()?['Key'])), not(empty(item()?['Value'])))
+
+   * Kiểm tra: Output của Filter array chỉ còn các dòng có cả Key và Value.
+Bước 2: Chuẩn hóa kiểu dữ liệu (number, boolean, string) cho Value
+Trong Excel, số hoặc TRUE/FALSE đôi khi trả về dưới dạng chuỗi (ví dụ "30", "true"), hoặc đã là kiểu số/boolean sẵn. Bạn có thể chuẩn hóa bằng một action Compose (đặt tên là TypedValue) bên trong vòng lặp Apply to each (chạy trên output của Filter array):
+ * Nếu Value có thể là số nguyên (int), số thực (float), boolean (bool), hoặc chuỗi (string):
+   if(
+  equals(toLower(string(item()?['Value'])), 'true'),
+  true,
+  if(
+    equals(toLower(string(item()?['Value'])), 'false'),
+    false,
+    if(
+      contains(string(item()?['Value']), '.'),
+      coalesce(float(string(item()?['Value'])), string(item()?['Value'])),
+      coalesce(int(string(item()?['Value'])), string(item()?['Value']))
+    )
+  )
+)
+
+ * Kiểm tra: Với dòng có Value là true -> output là boolean true; 10 -> số 10; 2.5 -> số 2.5; He said "OK" -> giữ nguyên chuỗi có dấu ngoặc kép mà không cần tự nối chuỗi " thủ công.
+(Lưu ý: Nếu bạn biết chắc từng key cần kiểu gì—ví dụ MaxRetries luôn là int—bạn có thể ép kiểu theo tên key bằng if(equals(item()?['Key'], 'MaxRetries'), int(string(item()?['Value'])), ...) để tránh nhầm lẫn chuỗi số như mã PIN "0012" bị mất số 0 ở đầu).
+Bước 3: Gộp vào Dictionary bằng setProperty (không lỗi dấu ngoặc kép)
+Trong Power Automate, biến không thể tự tham chiếu chính nó trong Set variable. Dùng cặp biến Dictionary (khởi tạo giá trị {}) và TempDictionary (khởi tạo giá trị {}), hoặc dùng Compose để gộp:
+ * Khởi tạo 2 biến kiểu Object:
+   * Dictionary = {}
+   * TempDictionary = {}
+ * Bên trong Apply to each (sau bước TypedValue):
+   * Thêm Set variable -> chọn TempDictionary, giá trị:
+     setProperty(variables('Dictionary'), trim(string(item()?['Key'])), outputs('TypedValue'))
+
+   * Thêm Set variable -> chọn Dictionary, giá trị:
+     @variables('TempDictionary')
+
+   * (Khuyến nghị: Bật Concurrency Control = 1 trong cài đặt của Apply to each nếu bạn muốn giữ đúng thứ tự dòng và tránh xung đột cập nhật biến).
+ * Kiểm tra dictionary thành phẩm: Sau vòng lặp, thêm Compose với @variables('Dictionary'). Chạy thử flow và xem Outputs — các giá trị số/boolean sẽ không bị bọc trong dấu ngoặc kép "", còn chuỗi có chứa " bên trong vẫn hợp lệ.
+Lưu ý khi truy xuất sau này
+ * Truy xuất an toàn (trả về null nếu thiếu key thay vì báo lỗi):
+   variables('Dictionary')?['TenKey']
+
+ * Nếu cần dùng Dynamic Content cho các action phía sau, đặt một action Parse JSON nhận @variables('Dictionary') làm Content và dán mẫu JSON output thực tế vào Generate from sample.
