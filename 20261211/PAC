@@ -1,0 +1,30 @@
+Để đọc file Excel (.xlsx) trên SharePoint Online và chuyển bảng Key / Value thành một JSON object (dictionary) trong Power Automate cloud, dữ liệu trong file Excel phải được định dạng thành một Excel Table (Insert > Table).
+Dưới đây là cách làm gọn bằng Select + Compose (không cần vòng lặp Apply to each, chạy nhanh và sạch).
+Các bước thực hiện
+ * Đọc các dòng trong bảng Excel:
+   * Thêm action List rows present in a table (connector Excel Online (Business)).
+   * Chọn Location trỏ tới site SharePoint, Document Library (ví dụ: Documents), File chọn file .xlsx, và Table chọn tên bảng (ví dụ: Table1).
+ * Lọc bỏ dòng trống (khuyến nghị):
+   * Thêm Filter array trên body('List_rows_present_in_a_table')?['value'] với điều kiện @not(empty(item()?['Key'])) để tránh lỗi khi bảng có hàng trắng.
+ * Tạo từng cặp "Key":"Value" bằng Select:
+   * Thêm action Select (Data Operation).
+   * From: chọn Output của Filter array (hoặc trực tiếp body('List_rows_present_in_a_table')?['value'] nếu bảng không có dòng trống).
+   * Chuyển Map sang chế độ Text (nút biểu tượng chuyển đổi ở góc phải ô Map) và nhập biểu thức:
+     concat('"', trim(string(item()?['Key'])), '":"', trim(string(item()?['Value'])), '"')
+
+ * Gộp thành 1 JSON Object hoàn chỉnh:
+   * Thêm action Compose (đặt tên là Dictionary) với biểu thức:
+     json(concat('{', join(body('Select'), ','), '}'))
+
+Cách truy xuất giá trị sau khi có Dictionary
+ * Lấy giá trị theo tên key:
+   outputs('Dictionary')?['TenKey']
+
+ * Lấy an toàn kèm giá trị mặc định nếu thiếu key (dùng coalesce):
+   coalesce(outputs('Dictionary')?['TenKey'], 'GiaTriMacDinh')
+
+Lưu ý thực tế khi làm việc với Excel Online
+ * Kiểu dữ liệu: Mọi giá trị lấy ra từ dictionary ở cách trên đều là chuỗi (string); nếu cần số hoặc ngày tháng, hãy ép kiểu thêm bằng int(), float(), hoặc chỉnh DateTime Format sang ISO 8601 trong phần tham số nâng cao của List rows present in a table.
+ * Số dòng: Mặc định List rows present in a table trả tối đa 256 dòng; nếu bảng parameters có nhiều hơn, hãy bật Pagination trong cài đặt của action.
+ * Ký tự đặc biệt trong Value: Nếu Value có dấu ngoặc kép " hoặc xuống dòng, concat('"...') ở bước 3 có thể làm hỏng chuỗi JSON khi gọi json(). Khi đó, hãy dùng biến object hoặc Set variable / Compose trong vòng lặp để gán outputs('Dictionary')[key] = value an toàn hơn.
+ 
