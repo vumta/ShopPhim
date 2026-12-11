@@ -1,0 +1,42 @@
+Khi tạo dictionary từ Excel, lý do phổ biến nhất làm mất số 0 ở đầu (ví dụ '00123' thành 123 hoặc số điện thoại 0901234567 thành 901234567) là Excel đã lưu ô đó dưới dạng số (General/Number) trước khi Power Automate đọc, hoặc biểu thức ép kiểu tự động (int() / float()) chạy nhầm trên các key dạng mã/ID.
+Khi giá trị đã bị Excel lưu thành số 123, Power Automate không thể tự biết độ dài gốc là 5 chữ số trừ khi bạn giữ định dạng Text trong Excel hoặc pad thêm số 0 theo quy tắc cố định.
+Các bước xử lý giữ số 0 ở đầu và tạo Dictionary an toàn
+ 1. Định dạng Text cho các ô ID/số điện thoại trong Excel
+   Bước chuẩn bị trên file .xlsx
+   Trong Excel, chọn các ô Value chứa mã ID hoặc số điện thoại, mở Format Cells (Ctrl + 1) > chọn Text > OK, sau đó nhập lại giá trị (hoặc thêm dấu nháy đơn ' phía trước nếu nhập trực tiếp). Nếu ô đã lỡ mất số 0 và cần độ dài cố định (ví dụ mã 5 ký tự), bạn có thể dùng công thức Excel =TEXT(A2, "00000") rồi dán dạng Values.
+   Verification: Khi mở lại ô trong Excel, giá trị hiển thị đúng '00123' và căn lề mặc định kiểu chuỗi (không tự bỏ số 0 khi bấm Enter).
+ 2. Đọc bảng Excel và lọc dòng trống trong Power Automate
+   Action List rows present in a table + Filter array
+   Dùng List rows present in a table trỏ tới file trên SharePoint Online, sau đó thêm Filter array với điều kiện @and(not(empty(item()?['Key'])), not(empty(item()?['Value']))).
+   Verification: Kiểm tra output của Filter array và xác nhận các dòng có mã '00123' hoặc số điện thoại đang ở dạng chuỗi (bọc trong dấu ngoặc kép " ở JSON output, ví dụ "00123").
+ 3. Phân loại rõ nhóm giữ chuỗi (Text) và nhóm ép kiểu số/boolean
+   Action Compose (TypedValue) bên trong Apply to each
+   Thay vì ép mọi số sang int()/float(), hãy tách riêng các key là mã/ID/số điện thoại để luôn giữ string(item()?['Value']) (hoặc pad thêm 0 bằng formatNumber(int(...), '00000') nếu cần pad độ dài cố định). Ví dụ:
+   if(
+  contains(createArray('EmployeeId', 'PhoneNumber', 'ZipCode'), string(item()?['Key'])),
+  string(item()?['Value']),
+  if(
+    equals(toLower(string(item()?['Value'])), 'true'),
+    true,
+    if(
+      equals(toLower(string(item()?['Value'])), 'false'),
+      false,
+      if(
+        contains(string(item()?['Value']), '.'),
+        coalesce(float(string(item()?['Value'])), string(item()?['Value'])),
+        coalesce(int(string(item()?['Value'])), string(item()?['Value']))
+      )
+    )
+  )
+)
+
+   Verification: Với EmployeeId có giá trị "00123", output của TypedValue vẫn là chuỗi "00123", trong khi key Retries có giá trị "3" vẫn là số 3.
+ 4. Gộp thành Dictionary bằng setProperty
+   Cập nhật object an toàn
+   Dùng cặp biến Dictionary và TempDictionary kiểu Object (khởi tạo {}), trong vòng lặp Apply to each gán setProperty(variables('Dictionary'), trim(string(item()?['Key'])), outputs('TypedValue')) cho TempDictionary, rồi gán ngược lại cho Dictionary.
+   Verification: Chạy thử flow và xem output cuối cùng của Dictionary — các mã ID/số điện thoại giữ nguyên số 0 đầu, còn dấu ngoặc kép bên trong chuỗi không gây lỗi cú pháp JSON.
+Lưu ý khi dùng chung Key và Value
+ * Nếu cột Key cũng có mã dạng số có số 0 ở đầu: Luôn bọc string(item()?['Key']) khi gọi setProperty(...) để tên thuộc tính trong JSON object không bị biến đổi.
+ * Nếu dữ liệu đổ từ hệ thống/CSV vào Excel: Hãy chuyển cột đó sang kiểu Text ngay lúc import (hoặc dùng Power Query đặt kiểu dữ liệu cột là Text) trước khi lưu file lên SharePoint.
+How to DYNAMICALLY Select a Table in the List Rows ... - YouTube
+Video này giúp bạn nắm rõ cách cấu hình action List rows present in a table trong Power Automate khi làm việc với bảng dữ liệu Excel.
