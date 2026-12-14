@@ -1,0 +1,26 @@
+Lỗi xảy ra vì khi một ô Value (hoặc Key) trống/null trong Excel, biểu thức nối chuỗi trong Select tạo ra cặp dạng "Key":null hoặc "Key":"" không hợp lệ/thiếu dấu ngoặc kép, hoặc có dấu ngoặc kép " / xuống dòng bên trong chuỗi làm json(...) báo lỗi cú pháp (Unable to process template language expressions... / InvalidTemplate).
+Cách triệt để nhất là lọc bỏ dòng rỗng trước khi đưa vào Select, đồng thời chuẩn hóa Value rỗng thành "" (hoặc null hợp lệ) và escape ký tự đặc biệt trước khi gọi json(...).
+Các bước khắc phục lỗi json(...) khi có giá trị null
+ 1. Lọc bỏ các dòng thiếu Key hoặc trống Value trước Select
+   Action Filter array
+   Thêm action Filter array trên body('List_rows_present_in_a_table')?['value'] với điều kiện:
+   @and(not(empty(item()?['Key'])), not(equals(item()?['Value'], null)), not(equals(trim(string(item()?['Value'])), '')))
+
+   Verification: Chạy thử flow và kiểm tra output của Filter array — không còn phần tử nào có Key rỗng hoặc Value là null/chuỗi trống.
+ 2. Chuẩn hóa chuỗi và escape dấu ngoặc kép / xuống dòng
+   Action Select (chế độ Text)
+   Trỏ From của Select tới output của Filter array (không trỏ trực tiếp tới List rows nữa). Ở ô Map (chế độ Text), dùng biểu thức có escape " và xuống dòng (\r, \n):
+   concat('"', replace(replace(replace(trim(string(item()?['Key'])), '\', '\\'), '"', '\"'), decodeUriComponent('%0A'), '\n'), '":"', replace(replace(replace(replace(string(item()?['Value']), '\', '\\'), '"', '\"'), decodeUriComponent('%0D'), ''), decodeUriComponent('%0A'), '\n'), '"')
+
+   Verification: Kiểm tra output của Select — mỗi phần tử là một chuỗi dạng "TenKey":"GiaTri", và mọi dấu " bên trong Value đã thành \".
+ 3. Ép sang JSON Object sau khi đã lọc an toàn
+   Action Compose
+   Giữ biểu thức ở Compose:
+   json(concat('{', join(body('Select'), ','), '}'))
+
+   (Nếu vẫn muốn giữ các dòng có Value rỗng trong dictionary dưới dạng giá trị null chuẩn JSON thay vì bỏ dòng, hãy đổi vế sau dấu : trong bước 2 thành null không có dấu ngoặc kép quanh null, tức concat('"', ..., '":null') khi empty(item()?['Value'])).
+   Verification: Compose chạy thành công và trả về object JSON hợp lệ mà không báo lỗi parse JSON.
+Mẹo nhanh nếu cần giữ cả dòng có Value trống thành null
+ * Chỉ lọc not(empty(item()?['Key'])) ở Filter array để loại dòng không có Key.
+ * Trong Select (chế độ Text), dùng if(or(equals(item()?['Value'], null), equals(string(item()?['Value']), '')), concat('"', ..., '":null'), concat('"', ..., '":"', ..., '"')) để json(...) nhận đúng giá trị null chuẩn JSON.
+ 
