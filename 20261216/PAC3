@@ -1,0 +1,63 @@
+Trên Power Automate Cloud, connector Excel Online (Business) mặc định bắt buộc dữ liệu phải nằm trong Table mới dùng được action List rows present in a table. Để đọc file CSV hoặc Excel không có Table, bạn dùng 2 cách chuẩn dưới đây:
+1. Đọc file CSV (Dùng thuần Expression trên PA Cloud)
+File CSV bản chất là văn bản thuần (plain text), không cần mở qua Excel connector.
+ * Lấy nội dung file: Dùng action SharePoint – Get file content (hoặc OneDrive).
+ * Tách từng dòng (Compose Split_Lines):
+   split(base64ToString(outputs('Get_file_content')?['body']?['$content']), decodeUriComponent('%0D%0A'))
+
+   (Nếu file dùng chuẩn Linux/Mac chỉ có \n, thay %0D%0A bằng %0A.)
+ * Loại bỏ dòng trống (Filter array Remove_Empty):
+   * From: outputs('Split_Lines')
+   * Condition: not(equals(trim(item()), ''))
+ * Chuyển thành mảng JSON (Action Select):
+   * From: skip(body('Remove_Empty'), 1) (bỏ dòng header đầu tiên).
+   * Map: Khai báo tên cột và lấy giá trị theo vị trí index (0 = Cột A, 1 = Cột B...):
+     | Key | Value (Expression) |
+     |---|---|
+     | ColA | split(item(), ',')[0] |
+     | ColB | split(item(), ',')[1] |
+     | Amount | split(item(), ',')[2] |
+> Lưu ý khi làm với CSV thực tế: Nếu dữ liệu có dấu phẩy nằm trong ngoặc kép (VD: "1,000,000") hoặc file dùng mã hóa Shift-JIS (rất hay gặp ở file ngân hàng Nhật), hàm split thuần sẽ bị lệch cột hoặc lỗi font. Lúc đó hãy đẩy chuỗi Base64 sang Azure Function (Python pandas/csv) để parse an toàn 100%.
+> 
+2. Đọc file Excel (.xlsx) không có Table (Dùng Office Scripts)
+Đây là cách nhanh, sạch và ổn định nhất cho file .xlsx không có Table (không cần dùng mẹo tạo Table ảo gây rác file).
+Bước 1: Tạo Office Script đọc toàn bộ UsedRange
+Mở Excel Online -> tab Automate -> New Script -> dán đoạn code sau và lưu lại (ví dụ tên: ReadSheetNoTable):
+function main(workbook: ExcelScript.Workbook, sheetName: string = ""): Record<string, string | number | boolean>[] {
+  // Nếu không truyền sheetName thì lấy sheet đang active đầu tiên
+  const sheet = sheetName ? workbook.getWorksheet(sheetName) : workbook.getWorksheets()[0];
+  if (!sheet) return [];
+
+  const usedRange = sheet.getUsedRange();
+  if (!usedRange) return [];
+
+  const values = usedRange.getValues();
+  if (values.length < 2) return []; // Chỉ có header hoặc trống
+
+  // Lấy dòng đầu tiên làm Key cho JSON
+  const headers = values[0].map((h, idx) => String(h).trim() || `Col_${idx + 1}`);
+  const result: Record<string, string | number | boolean>[] = [];
+
+  // Duyệt từ dòng thứ 2 trở đi
+  for (let i = 1; i < values.length; i++) {
+    const row = values[i];
+    // Bỏ qua dòng trống hoàn toàn
+    if (row.every(cell => cell === "" || cell === null)) continue;
+
+    const rowObj: Record<string, string | number | boolean> = {};
+    for (let j = 0; j < headers.length; j++) {
+      rowObj[headers[j]] = row[j];
+    }
+    result.push(rowObj);
+  }
+
+  return result;
+}
+
+Bước 2: Gọi trên Power Automate Cloud
+ * Thêm action Excel Online (Business) – Run script.
+ * Chọn Location, Document Library, File và Script (ReadSheetNoTable).
+ * Tham số sheetName: điền tên sheet cần đọc (hoặc để trống để tự lấy sheet đầu tiên).
+ * Dùng kết quả: Output trả về nằm tại outputs('Run_script')?['body/result'] dưới dạng một mảng JSON hoàn chỉnh (y hệt output của List rows present in a table). Bạn có thể nối thẳng vào Filter array, Select, hoặc Apply to each mà không cần bước Parse JSON rườm rà.
+> Mẹo: Nếu file Excel của bạn có vài dòng tiêu đề thừa ở trên (header thực sự nằm ở dòng 5 chẳng hạn), chỉ cần sửa values[0] thành values[4] và vòng lặp for (let i = 5; ...) trong Office Script trên.
+> 
