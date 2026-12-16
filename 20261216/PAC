@@ -1,0 +1,88 @@
+1. Phân tích luồng nghiệp vụ (Flow Analysis)
+Quy trình trong tài liệu là bài toán Đối soát sao kê ngân hàng hàng ngày (Daily Bank Statement Reconciliation) cho 6 công ty (LTJ, PLST, GU, FR, UQ, IF), bao gồm 10 bước chính chia thành 4 giai đoạn:
+| Giai đoạn | Bước | Hệ thống | Logic nghiệp vụ & Quy tắc ngoại lệ |
+|---|---|---|---|
+| 1. Thu thập & Lọc CSV | 1 | SharePoint | Tải file CSV theo cấu trúc thư mục từng công ty (LTJ, PLST, GU, IF riêng; FR và UQ dùng chung FR,UQ/Others(JPY)/yyyy/yyyyMM/FRUQyyyyMMdd.csv). Kiểm tra file AM / PM: có 1 file thì dùng luôn, có cả 2 thì gộp (consolidate). 
+• Quy tắc mới (10/7/2025): Retry tối đa 3 lần; nếu lỗi hoặc thiếu một số/tất cả file thì không dừng flow, bỏ qua, ghi nhận tên file vào Summary Email và đi tiếp. |
+|  | 2 | Excel | Lọc dữ liệu CSV theo từng công ty:
+• LTJ, PLST, IF, GU: Loại bỏ dòng có Cột B (Column 2) chứa "H S B C".
+• FR, UQ: Loại bỏ dòng có Cột A (Column 1) lớn hơn 9425 HOẶC Cột B chứa "H S B C". |
+| 2. Cập nhật Sao kê | 3 | SharePoint | Tìm và tải file sao kê ngân hàng theo số tài khoản & Bank ID: COMPANY-CURRENCY-BANK-ACCOUNTNUMBER(BANKID).xlsb. |
+|  | 4 | Excel | Kiểm tra xem ngày giao dịch đã tồn tại trong file .xlsb chưa (tránh trùng lặp). Nếu chưa thì nối (append) dữ liệu đã lọc vào. |
+|  | 5 | Excel | Tự động điền công thức (formulas) theo số dòng (row number) cho các dòng mới thêm. |
+| 3. Đối soát PDF | 6 | SharePoint | Tải file PDF nạp/rút tiền (LTJyyyyMMdd.pdf, FR・UQyyyyMMdd.pdf, v.v.). |
+|  | 7–8 | PDF Reader | Tìm trang chứa số tài khoản có ký hiệu "当座" (Current) và trang cuối có ký hiệu "残 高" (Balance), sau đó trích xuất giá trị số dư "残 高". |
+|  | 9 | Excel | So sánh "残 高" từ PDF với tổng ở cột 日別残高 Balance/y trong file .xlsb. Phân loại vào 2 danh sách: Matched (Khớp) và Mismatched (Lệch). |
+| 4. Báo cáo | 10 | Email | Gửi Summary Email (danh sách Matched/Mismatched + danh sách file thiếu/lỗi). Nếu gặp lỗi hệ thống (SE) hoặc lỗi nghiệp vụ (BRE), gửi email chi tiết lỗi (kèm screenshot nếu chạy UI). |
+2. Đánh giá kỹ thuật & Điểm nghẽn trên Power Automate Cloud
+Khi chuyển quy trình này lên Power Automate Cloud (PA Cloud), có 3 điểm nghẽn kỹ thuật bắt buộc phải xử lý ở bước thiết kế:
+ * Định dạng file .xlsb (Excel Binary Workbook): Connector Excel Online (Business) và Office Scripts của PA Cloud không hỗ trợ .xlsb (chỉ hỗ trợ .xlsx).
+ * Đọc PDF tiếng Nhật (当座, 残 高): PA Cloud không có action native để đọc/tìm text theo trang trong PDF.
+ * Screenshot khi lỗi: PA Cloud chạy qua API (không có giao diện màn hình), nên không thể chụp screenshot. Thay vào đó, ta sẽ gửi Flow Run URL + JSON Error Details.
+3. Đề xuất Kiến trúc Giải pháp (Solution Architecture)
+Tùy vào việc nghiệp vụ có bắt buộc giữ nguyên đuôi .xlsb hay không, bạn chọn 1 trong 2 phương án:
+ * Phương án 1: Hybrid — PA Cloud + Power Automate Desktop (Khuyên dùng nếu BẮT BUỘC giữ .xlsb)
+   * PA Cloud (Orchestrator): Chạy lịch trình, tải/gộp/lọc CSV trên SharePoint, quản lý vòng lặp, tổng hợp kết quả và gửi Summary Email.
+   * PA Desktop (Worker): Được PA Cloud gọi xuống máy ảo (Unattended/Attended) để làm 2 việc Cloud không làm được:
+     * Chạy VBA Macro xử lý file .xlsb (check trùng ngày, append, fill formula, lấy giá trị 日別残高).
+     * Chạy script Python (pdfplumber/PyMuPDF) hoặc action PDF của PAD để trích xuất số dư "残 高" từ PDF.
+ * Phương án 2: Pure Cloud — 100% PA Cloud (Nếu được phép đổi .xlsb sang .xlsx)
+   * Dùng SharePoint Connector + Filter Array cho bước 1–2.
+   * Dùng Excel Online (Run Script - Office Scripts) cho bước 4–5 và lấy 日別残高.
+   * Dùng AI Builder (Document Processing) hoặc Azure Function (Python) để bóc tách "残 高" từ PDF.
+4. Hướng dẫn từng bước thực hiện trên Power Automate Cloud
+Dưới đây là hướng dẫn dựng luồng điều phối chính trên Power Automate Cloud (áp dụng được cho cả 2 phương án, chỉ khác nhau ở Action gọi xử lý Excel/PDF ở Bước 5 & 6).
+Bước 1: Khởi tạo Trigger & Biến cấu hình (Initialize Variables)
+ * Tạo Scheduled Cloud Flow chạy hàng ngày (ví dụ: sau giờ chốt sổ).
+ * Khởi tạo các biến (Action Initialize variable):
+   * varRunDate (String): formatDateTime(utcNow(), 'yyyyMMdd') (và yyyy, yyyyMM tương ứng).
+   * varCompanies (Array): Khai báo mảng JSON cấu hình đường dẫn cho 6 công ty để dễ lặp:
+     [
+  { "Code": "LTJ", "CsvFolder": "LTJ", "CsvPrefix": "LTJ", "PdfPrefix": "LTJ", "FilterColA": false },
+  { "Code": "PLST", "CsvFolder": "PLST", "CsvPrefix": "PLST", "PdfPrefix": "PLST", "FilterColA": false },
+  { "Code": "GU", "CsvFolder": "GU", "CsvPrefix": "GU", "PdfPrefix": "GU", "FilterColA": false },
+  { "Code": "IF", "CsvFolder": "IF", "CsvPrefix": "IF", "PdfPrefix": "IF", "FilterColA": false },
+  { "Code": "FR", "CsvFolder": "FR,UQ/Others(JPY)", "CsvPrefix": "FRUQ", "PdfPrefix": "FR・UQ", "FilterColA": true },
+  { "Code": "UQ", "CsvFolder": "FR,UQ/Others(JPY)", "CsvPrefix": "FRUQ", "PdfPrefix": "FR・UQ", "FilterColA": true }
+]
+
+   * varMissingOrFailedFiles (Array): Lưu tên các file thiếu/lỗi (đáp ứng quy tắc 10/7/2025).
+   * varMatchedList (Array) & varMismatchedList (Array): Lưu kết quả đối soát.
+Bước 2: Thiết lập cấu trúc Try / Catch & Retry
+ * Với mỗi action gọi SharePoint/Excel/PAD quan trọng, bấm vào dấu ... -> Settings -> Retry Policy: chọn Fixed Interval, Count: 3, Interval: PT30S (đáp ứng yêu cầu retry tối đa 3 lần).
+ * Bọc các khối xử lý trong Scope (Scope_Try). Ngay dưới đó thêm Scope_Catch -> vào Configure run after, tick chọn has failed, has timed out. Trong Scope_Catch, ghi nhận tên file lỗi vào varMissingOrFailedFiles và cho phép luồng tiếp tục.
+Bước 3: Lặp qua từng công ty — Tải & Gộp CSV (AM/PM)
+ * Dùng Apply to each duyệt qua varCompanies.
+ * Dùng SharePoint – Get files (properties only) trỏ vào thư mục @{items('Apply_to_each')?['CsvFolder']}/@{variables('varYear')}/@{variables('varYearMonth')}, lọc bằng Filter Query chứa @{items('Apply_to_each')?['CsvPrefix']}@{variables('varRunDate')}.
+ * Dùng Condition kiểm tra length(outputs('Get_files')?['body/value']):
+   * Nếu = 0 (Thiếu file): Dùng Append to array variable thêm tên file vào varMissingOrFailedFiles, sau đó bỏ qua (không throw error).
+   * Nếu = 1 (Chỉ có AM hoặc PM): Dùng Get file content lấy nội dung CSV.
+   * Nếu >= 2 (Có cả AM và PM): Dùng Get file content cho từng file, chuyển thành mảng dòng bằng hàm split(body, decodeUriComponent('%0D%0A')), dùng skip(..., 1) để bỏ dòng header của file PM, rồi nối 2 mảng lại bằng hàm union() hoặc ghép chuỗi.
+Bước 4: Parse CSV & Lọc dữ liệu (Filter Array)
+ * Chuyển nội dung CSV thành mảng JSON (dùng Select action tách từng dòng theo dấu phẩy , thành object có ColA, ColB, AccountNo, BankID,...).
+ * Dùng action Filter array (chuyển sang chế độ Edit in advanced mode):
+   * Nhóm LTJ, PLST, IF, GU:
+     @not(contains(item()?['ColB'], 'H S B C'))
+
+   * Nhóm FR, UQ:
+     @and(lessOrEquals(int(item()?['ColA']), 9425), not(contains(item()?['ColB'], 'H S B C')))
+
+ * Lấy danh sách các cặp AccountNumber + BankID duy nhất bằng Select kết hợp union() để lặp xử lý từng tài khoản.
+Bước 5: Tải file Sao kê (.xlsb), Append & Điền công thức
+Trong vòng lặp Apply to each (Account):
+ * Dùng SharePoint – Get files (properties only) tìm file sao kê chứa AccountNumber và BankID.
+ * Tải file hoặc lấy đường dẫn file:
+   * Nếu dùng Phương án 1 (Hybrid PAD): Gọi action Run a flow built with Power Automate for desktop, truyền vào đường dẫn file .xlsb + chuỗi JSON dữ liệu đã lọc + varRunDate. PAD sẽ mở .xlsb, gọi VBA Macro để: (1) check trùng ngày, (2) append dòng, (3) fill công thức theo row, (4) trả về giá trị tổng cột 日別残高 Balance/y dạng Output Variable.
+   * Nếu dùng Phương án 2 (Pure Cloud - .xlsx): Gọi action Excel Online – Run script (Office Scripts) thực hiện đúng 4 thao tác trên và trả về dailyBalance.
+Bước 6: Tải PDF & Trích xuất số dư "残 高"
+ * Dùng SharePoint – Get files (properties only) tìm file PDF tương ứng (@{PdfPrefix}@{varRunDate}.pdf).
+ * Trích xuất số dư:
+   * Phương án 1 (Hybrid PAD): Gọi PAD (chạy script Python pdfplumber) tìm trang có AccountNumber + "当座", đọc trang cuối có "残 高" và trả về pdfBalance.
+   * Phương án 2 (Pure Cloud): Gửi nội dung file PDF sang AI Builder hoặc HTTP Action (Azure Function Python) để parse text và trả về pdfBalance.
+Bước 7: Đối soát (Reconcile) & Gửi Summary Email
+ * Dùng Condition so sánh float(pdfBalance) bằng float(dailyBalance):
+   * True: Append to array variable -> varMatchedList (Company, Account, BankID, Balance).
+   * False: Append to array variable -> varMismatchedList (Company, Account, BankID, PDF Balance, Excel Balance, Diff).
+ * Ra khỏi tất cả vòng lặp, dùng action Create HTML table cho 3 mảng: varMatchedList, varMismatchedList, và varMissingOrFailedFiles.
+ * Dùng Office 365 Outlook – Send an email (V2) gửi báo cáo tổng hợp kèm 3 bảng HTML trên.
+ 
