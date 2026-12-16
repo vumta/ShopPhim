@@ -1,0 +1,217 @@
+1. Office Script (TypeScript) xử lý file Sao kê trên Power Automate Cloud
+> Lưu ý: Office Scripts chỉ chạy được trên file .xlsx (nếu file gốc là .xlsb, bạn cần chuyển đổi sang .xlsx trước).
+> 
+Script này nhận vào chuỗi JSON dữ liệu CSV đã lọc và ngày chạy (targetDate), sau đó tự động:
+ * Kiểm tra xem targetDate đã tồn tại trong cột ngày chưa (tránh ghi trùng).
+ * Nối (append) dữ liệu mới vào cuối bảng.
+ * Điền công thức (formulas) theo từng số dòng (rowNum).
+ * Trả về tổng giá trị của cột 日別残高 Balance/y để Power Automate Cloud mang đi đối soát.
+interface ProcessResult {
+  status: "SUCCESS" | "SKIPPED_DUPLICATE" | "ERROR";
+  message: string;
+  rowsAdded: number;
+  dailyBalance: number;
+}
+
+function main(
+  workbook: ExcelScript.Workbook,
+  sheetName: string,
+  targetDate: string,      // VD: "2026/12/16" hoặc định dạng ngày trong file của bạn
+  rowsJson: string,        // Chuỗi JSON mảng 2 chiều từ PA Cloud, VD: [["2026/12/16", "1000", "0"], ...]
+  dateColIndex: number = 0, // Index cột Ngày (0 = Cột A)
+  balanceColName: string = "日別残高 Balance/y"
+): ProcessResult {
+  try {
+    const sheet = workbook.getWorksheet(sheetName) || workbook.getActiveWorksheet();
+    const usedRange = sheet.getUsedRange();
+    if (!usedRange) {
+      return { status: "ERROR", message: "Sheet trống, không tìm thấy header.", rowsAdded: 0, dailyBalance: 0 };
+    }
+
+    const values = usedRange.getValues();
+    const headers = values[0].map(h => String(h).trim());
+    const balanceColIdx = headers.findIndex(h => h.includes("日別残高") || h === balanceColName);
+
+    if (balanceColIdx === -1) {
+      return { status: "ERROR", message: `Không tìm thấy cột '${balanceColName}'.`, rowsAdded: 0, dailyBalance: 0 };
+    }
+
+    // 1. Kiểm tra trùng lặp theo ngày (Step 4)
+    let isDuplicate = false;
+    for (let i = 1; i < values.length; i++) {
+      if (String(values[i][dateColIndex]).trim() === targetDate.trim()) {
+        isDuplicate = true;
+        break;
+      }
+    }
+
+    if (isDuplicate) {
+      const existingBalance = getLatestDailyBalance(sheet, usedRange.getRowCount(), balanceColIdx);
+      return {
+        status: "SKIPPED_DUPLICATE",
+        message: `Dữ liệu ngày ${targetDate} đã tồn tại.`,
+        rowsAdded: 0,
+        dailyBalance: existingBalance
+      };
+    }
+
+    // 2. Append dữ liệu mới (Step 4)
+    const newRows: (string | number | boolean)[][] = JSON.parse(rowsJson);
+    if (!Array.isArray(newRows) || newRows.length === 0) {
+      return { status: "ERROR", message: "Không có dữ liệu mới để thêm.", rowsAdded: 0, dailyBalance: 0 };
+    }
+
+    const startRowIndex = usedRange.getRowCount(); // 0-based index của dòng trống tiếp theo
+    const numCols = newRows[0].length;
+    const targetRange = sheet.getRangeByIndexes(startRowIndex, 0, newRows.length, numCols);
+    targetRange.setValues(newRows);
+
+    // 3. Điền công thức theo số dòng (Step 5)
+    // Giả sử cột Balance cần công thức lũy kế: =IF(ISNUMBER(F{row}), F{row-1} + D{row} - E{row}, ...)
+    // Bạn thay đổi cột chữ cái (D, E, F...) khớp với template thực tế của công ty
+    for (let i = 0; i < newRows.length; i++) {
+      const excelRowNum = startRowIndex + i + 1; // 1-based row number trong Excel
+      const prevRowNum = excelRowNum - 1;
+
+      const formulaCell = sheet.getCell(startRowIndex + i, balanceColIdx);
+      // Ví dụ công thức tính số dư lũy kế dựa trên dòng trước + Nạp (Cột D) - Rút (Cột E)
+      formulaCell.setFormula(`=F${prevRowNum}+D${excelRowNum}-E${excelRowNum}`);
+    }
+
+    // Ép Excel tính toán lại toàn bộ công thức vừa điền
+    workbook.getApplication().calculate(ExcelScript.CalculationType.full);
+
+    // 4. Lấy giá trị tổng/cuối cùng ở cột 日別残高 Balance/y (Step 9)
+    const lastRowCount = startRowIndex + newRows.length;
+    const finalBalance = getLatestDailyBalance(sheet, lastRowCount, balanceColIdx);
+
+    return {
+      status: "SUCCESS",
+      message: `Đã thêm ${newRows.length} dòng thành công.`,
+      rowsAdded: newRows.length,
+      dailyBalance: finalBalance
+    };
+
+  } catch (error) {
+    return {
+      status: "ERROR",
+      message: error instanceof Error ? error.message : String(error),
+      rowsAdded: 0,
+      dailyBalance: 0
+    };
+  }
+}
+
+// Hàm phụ lấy giá trị số dư ở dòng cuối cùng của cột Balance
+function getLatestDailyBalance(sheet: ExcelScript.Worksheet, totalRows: number, colIdx: number): number {
+  const val = sheet.getCell(totalRows - 1, colIdx).getValue();
+  const num = Number(val);
+  return isNaN(num) ? 0 : num;
+}
+
+Cách gọi trên Power Automate Cloud:
+ * Dùng action Excel Online (Business) – Run script.
+ * Truyền tham số rowsJson bằng hàm string(body('Select_Filtered_Rows')).
+ * Lấy kết quả trả về cho bước đối soát bằng: outputs('Run_script')?['body/result/dailyBalance'].
+2. Script Python bóc tách PDF tiếng Nhật cho Power Automate Cloud
+Power Automate Cloud không chạy Python trực tiếp, nên cách chuẩn nhất là bọc đoạn script dưới đây thành một Azure Function (HTTP Trigger) rồi gọi bằng action HTTP trong PA Cloud.
+Script sử dụng thư viện pdfplumber để:
+ * Nhận file PDF dạng Base64 và account_number từ PA Cloud.
+ * Quét từng trang tìm đúng trang chứa account_number và từ khóa "当座" (Current).
+ * Từ trang đó trở đi, tìm trang cuối cùng của tài khoản đó có chứa "残 高" (Balance — xử lý cả trường hợp có khoảng trắng hoặc không có khoảng trắng giữa chữ 残 và 高) và trích xuất số tiền.
+File function_app.py (Azure Functions v2)
+import azure.functions as func
+import base64
+import io
+import json
+import re
+import pdfplumber
+
+app = func.FunctionApp(http_auth_level=func.AuthLevel.FUNCTION)
+
+@app.route(route="extract_pdf_balance", methods=["POST"])
+def extract_pdf_balance(req: func.HttpRequest) -> func.HttpResponse:
+    try:
+        req_body = req.get_json()
+        pdf_base64 = req_body.get("pdfBase64")
+        account_number = str(req_body.get("accountNumber", "")).strip()
+
+        if not pdf_base64 or not account_number:
+            return func.HttpResponse(
+                json.dumps({"status": "ERROR", "message": "Thiếu pdfBase64 hoặc accountNumber"}),
+                status_code=400,
+                mimetype="application/json"
+            )
+
+        pdf_bytes = base64.b64decode(pdf_base64)
+        balance_amount = None
+        found_account_section = False
+
+        # Regex tìm "残高" hoặc "残 高" kèm số tiền phía sau (có thể có dấu phẩy, dấu trừ)
+        balance_pattern = re.compile(r"残\s*高[^\d\-]*([\-\d,]+(?:\.\d+)?)")
+
+        with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
+            for page_idx, page in enumerate(pdf.pages):
+                text = page.extract_text() or ""
+
+                # Kiểm tra xem trang có chứa đúng số tài khoản và ký hiệu "当座" không (Step 7)
+                if account_number in text and "当座" in text:
+                    found_account_section = True
+
+                # Nếu đang nằm trong cụm trang của tài khoản này, kiểm tra "残 高"
+                if found_account_section:
+                    # Nếu sang trang của tài khoản KHÁC (có "当座" nhưng không chứa account_number hiện tại) -> dừng
+                    if "当座" in text and account_number not in text:
+                        break
+
+                    matches = balance_pattern.findall(text)
+                    if matches:
+                        # Lấy giá trị khớp cuối cùng trên trang (đảm bảo lấy trang cuối của tài khoản)
+                        raw_num = matches[-1].replace(",", "")
+                        balance_amount = float(raw_num)
+
+        if balance_amount is None:
+            return func.HttpResponse(
+                json.dumps({
+                    "status": "NOT_FOUND",
+                    "message": f"Không tìm thấy '残 高' cho tài khoản {account_number}",
+                    "balance": None
+                }, ensure_ascii=False),
+                status_code=200,
+                mimetype="application/json"
+            )
+
+        return func.HttpResponse(
+            json.dumps({
+                "status": "SUCCESS",
+                "accountNumber": account_number,
+                "balance": balance_amount
+            }, ensure_ascii=False),
+            status_code=200,
+            mimetype="application/json"
+        )
+
+    except Exception as e:
+        return func.HttpResponse(
+            json.dumps({"status": "ERROR", "message": str(e)}),
+            status_code=500,
+            mimetype="application/json"
+        )
+
+File requirements.txt (đi kèm Azure Function)
+azure-functions
+pdfplumber
+
+Cách gọi trên Power Automate Cloud:
+ * Dùng SharePoint – Get file content để lấy nội dung file PDF.
+ * Thêm action HTTP (Method: POST, URI: URL của Azure Function kèm function key):
+   * Headers: Content-Type: application/json
+   * Body:
+     {
+  "accountNumber": "@{items('Apply_to_each_Account')?['AccountNumber']}",
+  "pdfBase64": "@{base64(outputs('Get_file_content_PDF')?['body'])}"
+}
+
+ * Dùng Parse JSON (hoặc truy cập trực tiếp body('HTTP')?['balance']) để so sánh với dailyBalance trả về từ Office Script ở trên.
+> Mẹo thực tế với PDF ngân hàng Nhật: Một số file PDF xuất từ ngân hàng Nhật dùng ký tự full-width cho số (１２３) hoặc khoảng trắng toàn phần (　). Nếu file thực tế của bạn bị vậy, chỉ cần thêm 1 dòng unicodedata.normalize('NFKC', text) ngay sau page.extract_text() là tự động chuẩn hóa toàn bộ về ASCII để regex bắt chính xác 100%.
+> 
