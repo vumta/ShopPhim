@@ -1,0 +1,62 @@
+> Lưu ý quan trọng trước khi làm: Hàm union() trong Power Automate sẽ tự động xóa các dòng giống hệt nhau. Với dữ liệu sao kê ngân hàng (có thể có 2 giao dịch giống hệt nhau trong ngày), dùng union() sẽ làm mất dữ liệu. Cách an toàn và nhanh nhất là ghép chuỗi bằng biến String (không cần vòng lặp lồng nhau), sau đó mới split ra mảng 1 lần duy nhất ở cuối.
+> 
+Dưới đây là hướng dẫn chi tiết từng bước từ lúc chuẩn bị biến đến khi kết thúc vòng lặp gộp file AM/PM:
+Bước 0: Khai báo biến (Đặt ở đầu Flow)
+Tạo sẵn 2 biến ở ngoài cùng của Flow (dùng action Initialize variable):
+ * varMergedCsv — Type: String — Value: (để trống)
+ * varFileIndex — Type: Integer — Value: 0
+(Nếu bạn đang nằm trong vòng lặp Apply to each (Company), ngay trước khi vào vòng lặp đọc file của công ty đó, hãy thêm 2 action Set variable để reset varMergedCsv về rỗng "" và varFileIndex về 0.)
+Bước 1: Tạo vòng lặp duyệt file (Apply to each)
+ * Thêm action Apply to each, đặt tên là Apply_to_each_File.
+ * Select an output from previous steps: Chọn value từ action Get files (properties only) (danh sách các file AM/PM tìm được).
+ * Cấu hình bắt buộc: Bấm dấu ... trên Apply_to_each_File -> Settings -> bật Concurrency Control và kéo thanh Degree of Parallelism về 1 (để file chạy tuần tự, tránh lỗi biến varFileIndex bị đếm sai).
+Bước 2: Các action BÊN TRONG vòng lặp Apply_to_each_File
+2.1. Lấy nội dung file
+ * Thêm action SharePoint – Get file content.
+ * File Identifier: Chọn Identifier từ Apply_to_each_File.
+2.2. Chuẩn hóa ký tự xuống dòng (Tránh lỗi \r\n vs \n)
+ * Thêm action Compose, đặt tên là Normalize_Text.
+ * Inputs (Expression):
+   replace(base64ToString(outputs('Get_file_content')?['body']?['$content']), decodeUriComponent('%0D%0A'), decodeUriComponent('%0A'))
+
+   (Lưu ý: Nếu action Get file content của bạn trả thẳng về text thay vì object có $content, hãy thay base64ToString(outputs('Get_file_content')?['body']?['$content']) bằng string(outputs('Get_file_content')?['body']).)
+2.3. Tách chuỗi thành mảng các dòng
+ * Thêm action Compose, đặt tên là Split_Lines.
+ * Inputs (Expression):
+   split(outputs('Normalize_Text'), decodeUriComponent('%0A'))
+
+2.4. Xóa các dòng trống (thường xuất hiện ở cuối file CSV)
+ * Thêm action Filter array, đặt tên là Clean_Lines.
+ * From: outputs('Split_Lines')
+ * Condition (chọn Edit in advanced mode):
+   @not(equals(trim(item()), ''))
+
+2.5. Kiểm tra File đầu tiên hay File thứ 2 trở đi (Condition)
+ * Thêm action Condition: variables('varFileIndex') is equal to 0.
+ * Nhánh If yes (File đầu tiên — Giữ nguyên Header):
+   * Thêm action Set variable -> chọn varMergedCsv.
+   * Value (Expression):
+     join(body('Clean_Lines'), decodeUriComponent('%0A'))
+
+ * Nhánh If no (File thứ 2 trở đi — Bỏ dòng Header):
+   * Thêm action Compose, đặt tên là Lines_No_Header.
+     * Inputs (Expression):
+       skip(body('Clean_Lines'), 1)
+
+   * Thêm action Append to string variable -> chọn varMergedCsv.
+     * Value (Expression):
+       concat(decodeUriComponent('%0A'), join(outputs('Lines_No_Header'), decodeUriComponent('%0A')))
+
+     (Hàm concat thêm 1 dấu xuống dòng trước khi nối để dòng đầu của file PM không bị dính liền vào dòng cuối của file AM.)
+2.6. Tăng biến đếm
+ * Nằm ngay dưới nhánh Condition (vẫn bên trong Apply_to_each_File), thêm action Increment variable:
+   * Name: varFileIndex
+   * Value: 1
+Bước 3: Xử lý SAU KHI thoát vòng lặp Apply_to_each_File
+Lúc này, biến varMergedCsv đã chứa toàn bộ nội dung gộp hoàn chỉnh (1 dòng Header duy nhất + toàn bộ dữ liệu AM + toàn bộ dữ liệu PM, không mất dòng trùng).
+ * Để đưa sang bước Select / Filter array tiếp theo (chỉ lấy dữ liệu, bỏ dòng Header):
+   * Thêm action Compose, đặt tên là Final_Data_Rows:
+     skip(split(variables('varMergedCsv'), decodeUriComponent('%0A')), 1)
+
+   * Truyền outputs('Final_Data_Rows') trực tiếp vào ô From của action Select để map các cột (ColA, ColB...) và lọc điều kiện "H S B C" hoặc > 9425 như bình thường.
+(Mẹo hay: Vì logic trên hoạt động tốt cho cả trường hợp có 1 file lẫn 2+ file, bạn thậm chí không cần tách nhánh Condition = 1 và >= 2 ở ngoài nữa — chỉ cần kiểm tra length > 0 là cho chạy thẳng vào vòng lặp này luôn.)
