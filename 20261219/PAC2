@@ -1,0 +1,24 @@
+Có 2 cách để Power Automate Cloud ép Excel trên SharePoint tính toán lại hàm TODAY() trước khi đọc dữ liệu:
+Cách 1: Dùng Office Scripts (Khuyên dùng — Ổn định nhất)
+Cách này dùng action Run script của connector Excel Online (Business) để gọi lệnh tính toán lại toàn bộ workbook. (Yêu cầu tài khoản Microsoft 365 có bật tính năng Office Scripts).
+ * Mở file Excel trên trình duyệt (Excel Online), chọn tab Automate > New Script.
+ * Dán đoạn code sau vào khung Code Editor, đặt tên script (ví dụ: ForceRecalculate) rồi bấm Save script:
+   function main(workbook: ExcelScript.Workbook) {
+  workbook.getApplication().calculate(ExcelScript.CalculationType.full);
+}
+
+   Kiểm tra: Bấm nút Run ngay trên trình duyệt; ô chứa hàm TODAY() sẽ tự động cập nhật sang ngày hiện tại mà không báo lỗi ở khung Output.
+ * Trong Power Automate Cloud, thêm action Run script (thuộc Excel Online (Business)) ngay trước bước đọc dữ liệu, trỏ tới file parameters trên SharePoint và chọn script ForceRecalculate.
+ * Thêm action Delay (chọn khoảng 5 giây) ngay sau Run script để đảm bảo SharePoint kịp lưu lại giá trị vừa tính toán, sau đó mới chạy action List rows present in a table hoặc Get a row.
+   Kiểm tra: Chạy thử flow và mở Run History của bước đọc Excel; giá trị ngày trả về phải khớp với ngày hiện tại trừ đi 18.
+Cách 2: Ghi giá trị tạm (Dummy Update) — Không cần Office Scripts
+Nếu công ty bạn tắt Office Scripts hoặc bạn muốn làm hoàn toàn bằng no-code, bạn có thể lợi dụng cơ chế: mỗi khi có dữ liệu được ghi vào file qua API, Excel Online sẽ tự động tính lại các hàm động như TODAY().
+ * Trong bảng (Table) của file Excel parameters, tạo thêm một cột phụ ở cuối tên là LastSync (hoặc tạo một bảng phụ riêng ở sheet khác).
+ * Trong Power Automate Cloud, đặt action Update a row (thuộc Excel Online (Business)) ngay trước bước đọc file.
+ * Trỏ tới dòng cần cập nhật và điền hàm utcNow() vào cột LastSync để ép file thay đổi trạng thái.
+   Kiểm tra: Chạy thử action này và mở file Excel trên SharePoint để xác nhận cột LastSync đã nhận chuỗi thời gian mới nhất.
+ * Thêm action Delay từ 5 đến 10 giây để Excel Online hoàn tất việc tính toán lại công thức.
+ * Chạy action List rows present in a table / Get a row để lấy giá trị TODAY() - 18 mới nhất.
+   Kiểm tra: Xem Output của bước đọc dữ liệu trong Run History để xác nhận ngày đã được làm mới.
+> Lưu ý: Sau khi ép Excel tính lại xong, nếu Power Automate vẫn trả về 2026-11-30T17:00:00Z thay vì 2026/12/01, đó là lỗi lệch múi giờ UTC — bạn chỉ cần bọc thêm hàm convertFromUtc(..., 'SE Asia Standard Time', 'yyyy/MM/dd') ở bước đọc là xong.
+> 
