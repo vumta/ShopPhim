@@ -1,0 +1,27 @@
+Lỗi Power Automate nhận nhầm 2026/12/01 thành tháng 11 thường xuất phát từ 2 nguyên nhân chính sau (rất hay gặp khi đọc hàm TODAY() từ Excel):
+ * Lệch múi giờ (UTC vs. GMT+7): Ngày 2026/12/01 trong Excel mặc định có giờ là 00:00:00. Khi Power Automate chuyển đổi về chuẩn UTC, nó lùi lại 7 tiếng thành 2026-11-30 17:00:00 — dẫn đến việc nhận diện thành tháng 11.
+ * Excel không tự cập nhật hàm TODAY() (Cached Value): Nếu bạn dùng Power Automate Cloud đọc file trên OneDrive/SharePoint mà không mở file Excel lên, hệ thống chỉ đọc giá trị lưu đệm lần cuối khi file được save. Nếu file được lưu từ hôm qua (18/12) trở về trước, giá trị TODAY() - 18 lưu ngầm bên trong vẫn là ngày 30/11 trở xuống.
+Cách 1: Tính ngày trực tiếp trong Power Automate (Khuyên dùng)
+Cách này giải quyết triệt để cả lỗi lệch múi giờ lẫn lỗi Excel không tự tính lại công thức.
+ * Trong file Excel parameters, thay vì để công thức =TODAY()-18, bạn chỉ cần lưu con số độ lệch là 18 (hoặc bỏ hẳn ô này nếu số ngày cố định).
+ * Trong Power Automate Cloud, dùng hàm Expression sau để lấy đúng ngày theo giờ Việt Nam (SE Asia Standard Time):
+   addDays(convertFromUtc(utcNow(), 'SE Asia Standard Time'), -18, 'yyyy/MM/dd')
+
+   Kiểm tra: Chạy thử (Test) flow và xem Output của action Compose — kết quả phải trả về chuỗi 2026/12/01.
+ * Nếu dùng Power Automate Desktop (PAD):
+   * Dùng action Get current date and time (chọn Current date only).
+   * Dùng action Add to datetime với giá trị -18 (đơn vị Days).
+   * Dùng action Convert datetime to text với định dạng yyyy/MM/dd.
+     Kiểm tra: Xem giá trị biến ở khung Variables bên phải, đảm bảo hiển thị đúng 2026/12/01.
+Cách 2: Giữ nguyên đọc từ Excel nhưng xử lý lệch múi giờ
+Nếu quy trình bắt buộc phải đọc ngày từ file Excel (và file luôn được mở/lưu mới trước khi chạy):
+ * Đổi công thức trong Excel sang dạng Text để Power Automate không tự động ép kiểu múi giờ:
+   =TEXT(TODAY()-18, "yyyy/mm/dd")
+
+   Kiểm tra: Ô Excel hiển thị căn lề trái (dạng chuỗi) là 2026/12/01.
+ * Hoặc xử lý ngay trong Power Automate Cloud nếu không sửa được file Excel:
+   * Ở action List rows present in a table, đổi mục DateTime Format sang ISO 8601.
+   * Khi lấy giá trị ngày ra, bọc thêm hàm chuyển múi giờ:
+     convertFromUtc(items('Apply_to_each')?['TenCotNgay'], 'SE Asia Standard Time', 'yyyy/MM/dd')
+
+   Kiểm tra: Xem lại Run History của action đọc Excel để chắc chắn chuỗi trả về đã chuyển sang 2026/12/01 thay vì 2026-11-30T17:00:00Z.
