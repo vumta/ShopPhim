@@ -1,0 +1,17 @@
+Office Scripts mặc định luôn được lưu tách riêng khỏi file .xlsx dưới dạng file có đuôi .osts (chứ không nhúng vào trong file Excel như VBA). Bạn hoàn toàn có thể di chuyển file .osts này vào một thư mục riêng trên SharePoint rồi dùng Power Automate Cloud (PAC) gọi chạy cho file parameters.xlsx.
+ 1. Tạo và lưu Office Script
+   Excel Online
+   Mở bất kỳ file .xlsx nào trên Excel Online, vào tab Automate > New Script, dán đoạn code ForceRecalculate ở trên và bấm Save script. Mặc định file ForceRecalculate.osts sẽ được lưu trong thư mục OneDrive > Documents > Office Scripts.
+   Kiểm tra: Mở OneDrive của bạn vào đường dẫn Documents/Office Scripts, thấy xuất hiện file ForceRecalculate.osts.
+ 2. Di chuyển file .osts sang thư mục SharePoint riêng
+   OneDrive / SharePoint
+   Chọn file ForceRecalculate.osts trong OneDrive, bấm Move to (hoặc Copy to) và chuyển vào thư mục riêng bạn muốn lưu trên SharePoint (ví dụ: Shared Documents/Scripts/).
+   Kiểm tra: Mở thư mục đích trên SharePoint, xác nhận file ForceRecalculate.osts đã nằm gọn trong đó.
+ 3. Dùng action Run script from SharePoint library trong PAC
+   Power Automate Cloud
+   Trong flow PAC, thay vì dùng Run script thông thường, hãy thêm action Run script from SharePoint library (thuộc connector Excel Online (Business)) đặt ngay trước bước đọc file Excel.
+   Kiểm tra: Thấy xuất hiện 2 nhóm trường cấu hình riêng biệt: nhóm chọn file Excel đích và nhóm chọn file Script.
+ 4. Trỏ đường dẫn cho file parameters và file Script
+   Cấu hình Action
+   Điền thông tin cho 2 nhóm: nhóm trên (Location / Document Library / File) trỏ tới file parameters.xlsx của bạn; nhóm dưới (Script source chọn SharePoint, rồi chọn Script SharePoint site / Script Document Library / Script) trỏ tới file ForceRecalculate.osts trong thư mục vừa tạo. Sau đó thêm action Delay khoảng 5 giây trước khi chạy bước đọc bảng Excel.
+   Kiểm tra: Chạy thử (Test) flow; action báo dấu tích xanh và bước đọc dữ liệu phía sau trả về đúng ngày 2026/12/01.
