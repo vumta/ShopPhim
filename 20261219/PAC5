@@ -1,0 +1,26 @@
+Để có được giá trị value đưa vào Apply to each, bạn làm theo 2 bước: cấu hình action lấy file trước, rồi chọn value trong vòng lặp.
+Bước 1: Cấu hình action Get files (properties only) (SharePoint)
+Thêm action SharePoint – Get files (properties only) ngay phía trên Apply to each và điền các trường sau:
+ * Site Address: Chọn SharePoint Site chứa file CSV.
+ * Library Name: Chọn Document Library (thường là Documents hoặc Shared Documents).
+ * Limit Entries to Folder: Bấm biểu tượng thư mục hoặc nhập đường dẫn động tới thư mục tháng của công ty, ví dụ:
+   /Shared Documents/@{items('Apply_to_each_Company')?['CsvFolder']}/@{variables('varYear')}/@{variables('varYearMonth')}
+
+ * Filter Query (bấm Show all để thấy): Lọc đúng các file CSV của ngày hôm đó (bao gồm cả AM và PM) bằng hàm substringof:
+   substringof('@{items('Apply_to_each_Company')?['CsvPrefix']}@{variables('varRunDate')}', FileLeafRef)
+
+   (Ví dụ: nó sẽ tự tìm tất cả file có tên chứa LTJ20261219, tức là gom cả LTJ20261219_AM.csv và LTJ20261219_PM.csv.)
+Bước 2: Lấy value đưa vào Apply to each
+Sau khi có action Get files (properties only) ở trên, bạn bấm vào ô Select an output from previous steps của Apply to each và chọn theo 1 trong 2 cách:
+ * Cách 1: Chọn trực tiếp bằng Dynamic Content (Nhanh nhất)
+   * Bấm vào biểu tượng tia sét (⚡ Dynamic content) ở bên phải ô nhập liệu.
+   * Tìm đến nhóm Get files (properties only).
+   * Bấm chọn mục value (thường có mô tả là List of items).
+ * Cách 2: Nhập bằng Expression (Khi giao diện không hiện Dynamic content)
+   * Bấm vào biểu tượng fx (Expression).
+   * Nhập chính xác công thức sau rồi bấm Add:
+     outputs('Get_files_(properties_only)')?['body/value']
+
+     (Lưu ý: Nếu bạn có đổi tên action Get files (properties only) thành tên khác, ví dụ Get_CSV_Files, thì thay chữ bên trong dấu nháy đơn thành 'Get_CSV_Files'.)
+> Mẹo kiểm tra nhanh: Ngay bên dưới action Get files (properties only), bạn có thể thêm 1 điều kiện kiểm tra số lượng file tìm được là length(outputs('Get_files_(properties_only)')?['body/value']) lớn hơn 0 trước khi cho chạy vào Apply to each. Nếu bằng 0 nghĩa là hôm đó thiếu file, bỏ qua và ghi vào danh sách missing.
+> 
